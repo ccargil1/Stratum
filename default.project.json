@@ -1,0 +1,24 @@
+{
+    "name": "ECS",
+    "tree": {
+        "$className": "DataModel",
+
+        "ReplicatedStorage": {
+            "$className": "ReplicatedStorage",
+            "$ignoreUnknownInstances": true,
+
+            "ECS": {
+                "$path": "src"
+            }
+        },
+
+        "ServerStorage": {
+            "$className": "ServerStorage",
+            "$ignoreUnknownInstances": true,
+            
+            "Tests": {
+                "$path": "tests"
+            }
+        }
+    }
+}
