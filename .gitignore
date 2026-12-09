@@ -1,0 +1,16 @@
+# Rojo generated files
+sourcemap.json
+*.rbxl
+*.rbxlx
+
+# Roblox Studio lock files
+*.rbxl.lock
+*.rbxlx.lock
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Dependencies
+Packages/
+DevPackages/

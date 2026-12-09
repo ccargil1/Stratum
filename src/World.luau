@@ -6,14 +6,12 @@ const SparseSet = require("./SparseSet")
 const World = {}
 World.__index = World
 
-type function GenerateQuery(ComponentType: type)
+type function GenerateQuery(WorldType: type, ComponentType: type)
     const overloads = {}
 
     for count = 1, 8 do
-        const Self = types.generic("Self")
-
-        const generics = { Self }
-        const parameters = { Self }
+        const generics = {}
+        const parameters = { WorldType }
         const returns = { types.optional(types.number) }
 
         for i = 1, count do
@@ -47,12 +45,14 @@ type function GenerateQuery(ComponentType: type)
     return types.intersectionof(table.unpack(overloads))
 end
 
-export type World = setmetatable<{
+type WorldData = {
     _entityManager: EntityManager.EntityManager,
-    _storages: { [number]: SparseSet.SparseSet<any> }
-}, typeof(World)>
+    _storages: { [number]: SparseSet.SparseSet<any> },
+}
 
-type Query = GenerateQuery<Component.MakeComponent<any>>
+export type World = setmetatable<WorldData, typeof(World)>
+
+type Query = GenerateQuery<WorldData, Component.MakeComponent<any>>
 
 --[[
 
@@ -153,7 +153,7 @@ end
 --[[
 
 ]]
-function World.Query(self: World, ...: Component.Component<any>): () -> (number?, ...any)
+const function query(self: World, ...: Component.Component<any>): () -> (number?, ...any)
     const components = { ... }
     if #components == 0 then
         error("[World]: Invalid argument #1 for 'Query' (must pass at least one Component)", 2)
@@ -216,6 +216,8 @@ function World.Query(self: World, ...: Component.Component<any>): () -> (number?
     end
 end
 
+World.Query = query :: Query
+
 --[[
 
 ]]
@@ -232,36 +234,5 @@ function World.DestroyEntity(self: World, entity: number)
 
     self._entityManager:Destroy(entity)
 end
-
---[[
--------------------------------------------------------------------------------
-- TESING
--------------------------------------------------------------------------------
-]]
-
-type function TestFunction(T: type)
-    return types.newfunction(
-        { head = { T } },
-        { head = { types.number } }
-    )
-end
-
-type TestWorldFunction = TestFunction<World>
-
-const testWorld = World.CreateEntity :: TestWorldFunction
-
-const query = World.Query :: Query
-
-const Health = Component.new<<number>>("TestHealth")
-const Position = Component.new<<Vector3>>("TestPosition")
-const Name = Component.new<<string>>("TestName")
-
-const world = World.new()
-
-const testEntity = testWorld(world)
-
-const iterator1 = query(world, Health)
-const iterator2 = query(world, Health, Position)
-const iterator3 = query(world, Health, Position, Name)
 
 return World
