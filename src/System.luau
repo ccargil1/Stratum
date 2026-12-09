@@ -157,7 +157,18 @@ end
     ```
 ]=]
 function System.Update<W>(self: System<W>, world: W, deltaTime: number): System<W>
-    self._update(world, deltaTime)
+    const thread = coroutine.create(self._update)
+    const success, result = coroutine.resume(thread, world, deltaTime)
+
+    if not success then
+        error(`[System]: Error when calling Update callback for system '{self:GetName()}': '{result}'`, 2)
+    end
+
+    if coroutine.status(thread) ~= "dead" then
+        coroutine.close(thread)
+        error(`[System]: Update callbacks must not yield (system: '{self:GetName()}')`, 2)
+    end
+
     return self
 end
 
