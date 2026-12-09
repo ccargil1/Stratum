@@ -25,6 +25,16 @@ export type function MakeComponent(T)
     return component
 end
 
+--[=[
+    Creates a new component with the specified name.
+
+    The component name must be unique and non-empty.
+    The returned component is immutable.
+
+    ```lua
+    const Health = Component.new<<number>>("Health")
+    ```
+]=]
 function Component.new<T>(name: string): Component<T>
     const id = registry:Register(name)
 

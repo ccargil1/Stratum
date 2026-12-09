@@ -50,13 +50,25 @@ type WorldData = {
     _storages: { [number]: SparseSet.SparseSet<any> },
 }
 
-export type World = setmetatable<WorldData, typeof(World)>
+export type World = setmetatable<WorldData, typeof(World)> & {
+    Query: Query,
+}
 
 type Query = GenerateQuery<WorldData, Component.MakeComponent<any>>
 
---[[
+--[=[
+    Creates a new, empty world.
 
-]]
+    Each world maintains its own entities and component storage
+    independently of other worlds.
+
+    Component definitions can be shared across multiple worlds,
+    but their associated data is stored independently.
+
+    ```lua
+    const world = World.new()
+    ```
+]=]
 function World.new(): World
     return setmetatable({
         _entityManager = EntityManager.new(),
@@ -76,35 +88,91 @@ function World._getOrCreateStorage<T>(self: World, component: Component.Componen
     return newSparseSet
 end
 
---[[
+--[=[
+    Creates a new entity within the world and returns its
+    numeric identifier.
 
-]]
+    Newly created entities do not contain any components.
+    Components can be assigned using 'World:Set()'.
+
+    Throws an error if the entitiy limit has been reached
+    and no reusable entity slots are available.
+
+    ```lua
+    const entity = world:CreateEntity()
+    world:Set(entity, Health, 100)
+    ```
+]=]
 function World.CreateEntity(self: World): number
     return self._entityManager:Create()
 end
 
---[[
+--[=[
+    Determines whether the specified entity is currently
+    alive within the world.
 
-]]
+    Returns 'false' if the identifier is invalid or the
+    entity has been destroyed.
+
+    ```lua
+    if world:IsAlive(entity) then
+        print("Entity is alive")
+    end
+    ```
+]=]
 function World.IsAlive(self: World, entity: number): boolean
     return self._entityManager:IsAlive(entity)
 end
 
---[[
+--[=[
+    Assigned the specified component value to an entity.
 
-]]
-function World.Set<T>(self: World, entity: number, component: Component.Component<T>, value: T)
+    If the entity does not already contain the component,
+    it is added. Otherwise, its existing value is replaced.
+
+    The value must match the component's data type and
+    must not be 'nil'.
+
+    Throws an error if the entity is not alive.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    world:Set(entity, Health, 100)
+    world:Set(entity, Health, 50)
+
+    print(world:Get(entity, Health)) -- 50
+    ```
+]=]
+function World.Set<T>(self: World, entity: number, component: Component.Component<T>, value: T): World
     if not self:IsAlive(entity) then
         error(`[World]: Cannot set component '{component.Name}' on entity {entity} (entity is not alive)`, 2)
     end
 
     const storage = self:_getOrCreateStorage(component)
     storage:Set(entity, value)
+
+    return self
 end
 
---[[
+--[=[
+    Returns the value of the specified component associated
+    with an entity.
 
-]]
+    The returned value is typed according to the component's
+    defined data type.
+
+    Returns 'nil' if the entity is not alive or does not
+    contain the specified component.
+
+    ```lua
+    const health = world:Get(entity, Health)
+
+    if health ~= nil then
+        print(health)
+    end
+    ```
+]=]
 function World.Get<T>(self: World, entity: number, component: Component.Component<T>): T?
     if not self:IsAlive(entity) then
         return nil
@@ -118,9 +186,22 @@ function World.Get<T>(self: World, entity: number, component: Component.Componen
     return existingStorage:Get(entity)
 end
 
---[[
+--[=[
+    Determines whether the specified entity contains 
+    the given component.
 
-]]
+    Returns 'false' if the entity is not alive or does not
+    contain the component.
+
+    Component presence is independent of its stored value.
+    A component containing 'false' is still considered present.
+
+    ```lua
+    if world:Has(entity, Health) then
+        print("Entity has a Health component")
+    end
+    ```
+]=]
 function World.Has<T>(self: World, entity: number, component: Component.Component<T>): boolean
    if not self:IsAlive(entity) then
         return false
@@ -134,26 +215,66 @@ function World.Has<T>(self: World, entity: number, component: Component.Componen
     return existingStorage:Has(entity)
 end
 
---[[
+--[=[
+    Removes the specified component and its associated
+    value from an entity.
 
-]]
-function World.Remove<T>(self: World, entity: number, component: Component.Component<T>)
+    The entity itself remains alive, and all other
+    components are unaffected.
+
+    Does nothing if the entity is not alive or does no
+    contain the specified component.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    world:Remove(entity, Health)
+
+    print(world:Has(entity, Health)) -- false
+    ```
+]=]
+function World.Remove<T>(self: World, entity: number, component: Component.Component<T>): World
     if not self:IsAlive(entity) then
-        return
+        return self
     end
 
     const existingStorage = self._storages[component.Id]
     if existingStorage == nil then
-        return
+        return self
     end
 
     existingStorage:Remove(entity)
+
+    return self
 end
 
---[[
+--[=[
+    Returns an iterator over all entities containing every
+    specified component.
 
-]]
-const function query(self: World, ...: Component.Component<any>): () -> (number?, ...any)
+    Each iteration yields an entity identifier followed by
+    its component values in the order they were requested.
+
+    The query iterates over the smallest component storage
+    to minimize the number of entities examined.
+
+    At least one component must be specified. Static type
+    inference is supported for up to eight components.
+
+    If no entities math the query, the iterator produces
+    no results.
+
+    Iteration order is not guaranteed. Entities must not be
+    destroyed, and components must not be added or removed
+    during iteration. Existing component values may be updated.
+
+    ```lua
+    for entity, position, velocity in world:Query(Position, Velocity) do
+        world:Set(entity, Position, position + velocity * deltaTime)
+    end
+    ```
+]=]
+function World.Query(self: World, ...: Component.Component<any>): () -> (number?, ...any)
     const components = { ... }
     if #components == 0 then
         error("[World]: Invalid argument #1 for 'Query' (must pass at least one Component)", 2)
@@ -216,14 +337,27 @@ const function query(self: World, ...: Component.Component<any>): () -> (number?
     end
 end
 
-World.Query = query :: Query
+--[=[
+    Destroys the specified entity and removes all of its
+    associated components from the world.
 
---[[
+    The entity's identifier is permanently invalidated
+    within this world. Its underlying slot may be reused
+    by a newly created entity with a different generation.
 
-]]
-function World.DestroyEntity(self: World, entity: number)
+    Does nothing if the entity is not alive.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    world:DestroyEntity(entity)
+
+    print(world:IsAlive(entity)) -- false
+    ```
+]=]
+function World.DestroyEntity(self: World, entity: number): World
     if not self:IsAlive(entity) then
-        return
+        return self
     end
 
     for _, set in self._storages do
@@ -233,6 +367,8 @@ function World.DestroyEntity(self: World, entity: number)
     end
 
     self._entityManager:Destroy(entity)
+
+    return self
 end
 
 return World
