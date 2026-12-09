@@ -1,7 +1,11 @@
 --!strict
+local RunService = game:GetService("RunService")
+
+local System = require(script.Parent.System)
 const Component = require("./Component")
 const EntityManager = require("./EntityManager")
 const SparseSet = require("./SparseSet")
+const SystemScheduler = require("./SystemScheduler")
 
 const World = {}
 World.__index = World
@@ -48,11 +52,11 @@ end
 type WorldData = {
     _entityManager: EntityManager.EntityManager,
     _storages: { [number]: SparseSet.SparseSet<any> },
+    _scheduler: SystemScheduler.SystemScheduler<any>,
+    _connection: RBXScriptConnection?,
 }
 
-export type World = setmetatable<WorldData, typeof(World)> & {
-    Query: Query,
-}
+export type World = setmetatable<WorldData, typeof(World)>
 
 type Query = GenerateQuery<WorldData, Component.MakeComponent<any>>
 
@@ -72,7 +76,8 @@ type Query = GenerateQuery<WorldData, Component.MakeComponent<any>>
 function World.new(): World
     return setmetatable({
         _entityManager = EntityManager.new(),
-        _storages = {}
+        _storages = {},
+        _scheduler = SystemScheduler.new<<World>>(),
     }, World)
 end
 
@@ -261,7 +266,7 @@ end
     At least one component must be specified. Static type
     inference is supported for up to eight components.
 
-    If no entities math the query, the iterator produces
+    If no entities match the query, the iterator produces
     no results.
 
     Iteration order is not guaranteed. Entities must not be
@@ -274,7 +279,7 @@ end
     end
     ```
 ]=]
-function World.Query(self: World, ...: Component.Component<any>): () -> (number?, ...any)
+World.Query = (function(self: World, ...: Component.Component<any>): () -> (number?, ...any)
     const components = { ... }
     if #components == 0 then
         error("[World]: Invalid argument #1 for 'Query' (must pass at least one Component)", 2)
@@ -335,7 +340,7 @@ function World.Query(self: World, ...: Component.Component<any>): () -> (number?
             return candidate, table.unpack(values)
         end
     end
-end
+end) :: Query
 
 --[=[
     Destroys the specified entity and removes all of its
@@ -369,6 +374,177 @@ function World.DestroyEntity(self: World, entity: number): World
     self._entityManager:Destroy(entity)
 
     return self
+end
+
+--[=[
+    Registers a system with the world.
+
+    System names must be unique within the world.
+    Systems cannot be registered during an update.
+
+    Returns the world for method chaining.
+
+    ```lua
+    world:RegisterSystem(MovementSystem)
+    ```
+]=]
+function World.RegisterSystem(self: World, system: System.System<World>): World
+    self._scheduler:Register(system)
+    return self
+end
+
+--[=[
+    Unregisters the system with the specified name.
+
+    If no system with the specified name exists, nothing happens.
+    Systems cannot be unregistered during an update.
+
+    Returns the world for method chaining.
+
+    ```lua
+    world:UnregisterSystem("Movement")
+    ```
+]=]
+function World.UnregisterSystem(self: World, name: string): World
+    self._scheduler:Unregister(name)
+    return self
+end
+
+--[=[
+    Returns the registered system with the specified name.
+
+    If no system with the specified name exists, returns nil.
+
+    ```lua
+    const system = world:GetSystem("Movement")
+    ```
+]=]
+function World.GetSystem(self: World, name: string): System.System<World>?
+    return self._scheduler:Get(name)
+end
+
+--[=[
+    Returns whether a system with the specified name is registered.
+
+    Both enabled and disabled systems are considered registered.
+
+    ```lua
+    const registered = world:HasSystem("Movement")
+    ```
+]=]
+function World.HasSystem(self: World, name: string): boolean
+    return self._scheduler:Has(name)
+end
+
+--[=[
+    Unregisters all systems from the world.
+
+    Existing entities and their components are unaffected.
+    Systems cannot be cleared during an update.
+
+    Returns the world for method chaining.
+
+    ```lua
+    world:ClearSystems()
+    ```
+]=]
+function World.ClearSystems(self: World): World
+    self._scheduler:Clear()
+    return self
+end
+
+--[=[
+    Executes all enabled systems registered with the world
+    using the specified delta time.
+
+    Systems are executed in ascending priority order, with systems
+    of equal priority executed in registration order.
+
+    Update callbacks must not yield. If a callback throws an error
+    or yields, the update is terminated and the error is propagated.
+    Changes made before the error are not reverted.
+
+    The world cannot be updated recursively.
+
+    Returns the world for method chaining.
+
+    ```lua
+    world:Update(deltaTime)
+    ```
+]=]
+function World.Update(self: World, deltaTime: number): World
+    self._scheduler:Update(self, deltaTime)
+    return self
+end
+
+--[=[
+    Starts automatically updating the world every Heartbeat.
+
+    If the world is already running, nothing happens.
+
+    If an automatic update fails, the world stops running
+    and the error is propagated. Automatic updates can be
+    resumed by calling Start again.
+
+    Returns the world for method chaining.
+
+    ```lua
+    world:RegisterSystem(MovementSystem):Start()
+    ```
+]=]
+function World.Start(self: World): World
+    if self._connection ~= nil then
+        return self
+    end
+
+    self._connection = 
+        RunService.Heartbeat:Connect(function(deltaTime: number)
+            const success, result = pcall(self.Update, self, deltaTime)
+            if not success then
+                self:Stop()
+                error(result, 0)
+            end
+        end)
+
+    return self
+end
+
+--[=[
+    Stops automatically updating the world.
+
+    If the world is not running, nothing happens.
+
+    Registered systems, entities, and components are unaffected.
+    The world can still be updated manually.
+
+    Returns the world for method chaining.
+
+    ```lua
+    world:Stop()
+    ```
+]=]
+function World.Stop(self: World): World
+    if self._connection == nil then
+        return self
+    end
+
+    self._connection:Disconnect()
+    self._connection = nil
+
+    return self
+end
+
+--[=[
+    Returns whether the world is automatically updating.
+
+    Manual updates do not affect the running state of the world.
+
+    ```lua
+    const running = world:IsRunning()
+    ```
+]=]
+function World.IsRunning(self: World): boolean
+    return self._connection ~= nil
 end
 
 return World

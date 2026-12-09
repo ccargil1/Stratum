@@ -129,7 +129,7 @@ end
 --[=[
     Returns the system with the specified name.
 
-    If no system with the specified name exists, returns 'nil'.]
+    If no system with the specified name exists, returns 'nil'.
 
     ```lua
     const system = scheduler:Get("Movement")
@@ -198,10 +198,10 @@ function SystemScheduler.Update<W>(self: SystemScheduler<W>, world: W, deltaTime
             continue
         end
 
-        const success, err = pcall(entry.System.Update, entry.System, world, deltaTime)
+        const success, result = pcall(entry.System.Update, entry.System, world, deltaTime)
         if not success then
             self._updating = false
-            error(err, 0)
+            error(result, 0)
         end
     end
 
