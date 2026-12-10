@@ -532,5 +532,123 @@ return function()
         assert(scheduler:Size() == 0)
     end)
 
+    test("afterSystem executes after each enabled system", function()
+        const scheduler = SystemScheduler.new<<{}>>()
+        const order: { string } = {}
+
+        scheduler:Register(System.new<<{}>>({
+            Name = "First",
+            Priority = 1,
+            Update = function(_, _)
+                table.insert(order, "First")
+            end,
+        }))
+
+        scheduler:Register(System.new<<{}>>({
+            Name = "Second",
+            Priority = 2,
+            Update = function(_, _)
+                table.insert(order, "Second")
+            end,
+        }))
+
+        scheduler:Update({}, 0.016, function()
+            table.insert(order, "Flush")
+        end)
+
+        assert(table.concat(order, ",") == "First,Flush,Second,Flush")
+    end)
+
+    test("afterSystem is skipped for disabled systems", function()
+        const scheduler = SystemScheduler.new<<{}>>()
+        local calls = 0
+
+        scheduler:Register(System.new<<{}>>({
+            Name = "Disabled",
+            Priority = 1,
+            Enabled = false,
+            Update = function(_, _)
+                error("Disabled system executed")
+            end,
+        }))
+
+        scheduler:Update({}, 0.016, function()
+            calls += 1
+        end)
+
+        assert(calls == 0)
+    end)
+
+    test("afterSystem is skipped for failed systems", function()
+        const scheduler = SystemScheduler.new<<{}>>()
+        local calls = 0
+
+        scheduler:Register(System.new<<{}>>({
+            Name = "Failing",
+            Priority = 1,
+            Update = function(_, _)
+                error("Intentional system failure")
+            end,
+        }))
+
+        const success = pcall(function()
+            scheduler:Update({}, 0.016, function()
+                calls += 1
+            end)
+        end)
+
+        assert(not success)
+        assert(calls == 0)
+    end)
+
+    test("afterSystem failure stops execution and allows recovery", function()
+        const scheduler = SystemScheduler.new<<{}>>()
+        local firstCalls = 0
+        local secondCalls = 0
+
+        scheduler:Register(System.new<<{}>>({
+            Name = "First",
+            Priority = 1,
+            Update = function(_, _)
+                firstCalls += 1
+            end,
+        }))
+
+        scheduler:Register(System.new<<{}>>({
+            Name = "Second",
+            Priority = 2,
+            Update = function(_, _)
+                secondCalls += 1
+            end,
+        }))
+
+        const success, result = pcall(function()
+            scheduler:Update({}, 0.016, function()
+                error("Intentional callback failure")
+            end)
+        end)
+
+        assert(not success)
+        assert(string.find(tostring(result), "Intentional callback failure") ~= nil)
+        assert(firstCalls == 1)
+        assert(secondCalls == 0)
+
+        scheduler:Update({}, 0.016)
+
+        assert(firstCalls == 2)
+        assert(secondCalls == 1)
+    end)
+
+    test("afterSystem is not called for an empty scheduler", function()
+        const scheduler = SystemScheduler.new<<{}>>()
+        local calls = 0
+
+        scheduler:Update({}, 0.016, function()
+            calls += 1
+        end)
+
+        assert(calls == 0)
+    end)
+
     print(`[SystemScheduler.spec]: All {passed} tests passed!`)
 end

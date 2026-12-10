@@ -22,7 +22,7 @@ type Remove = {
     Component: Component.Component<any>
 }
 
-type Command = Destroy | Set<any> | Remove
+export type Command = Destroy | Set<any> | Remove
 
 export type CommandBuffer = setmetatable<{
     _commands: { Command },
@@ -140,6 +140,10 @@ end
 function CommandBuffer.Flush(self: CommandBuffer, execute: (command: Command) -> ()): CommandBuffer
     if self._flushing == true then
         error("[CommandBuffer]: CommandBuffer must not be flushing", 2)
+    end
+
+    if #self._commands <= 0 then
+        return self
     end
 
     self._flushing = true

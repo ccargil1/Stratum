@@ -2,6 +2,7 @@
 local RunService = game:GetService("RunService")
 
 local System = require(script.Parent.System)
+const CommandBuffer = require("./CommandBuffer")
 const Component = require("./Component")
 const EntityManager = require("./EntityManager")
 const SparseSet = require("./SparseSet")
@@ -54,6 +55,8 @@ type WorldData = {
     _storages: { [number]: SparseSet.SparseSet<any> },
     _scheduler: SystemScheduler.SystemScheduler<any>,
     _connection: RBXScriptConnection?,
+    _commandBuffer: CommandBuffer.CommandBuffer,
+    _updating: boolean,
 }
 
 export type World = setmetatable<WorldData, typeof(World)>
@@ -78,6 +81,8 @@ function World.new(): World
         _entityManager = EntityManager.new(),
         _storages = {},
         _scheduler = SystemScheduler.new<<World>>(),
+        _commandBuffer = CommandBuffer.new(),
+        _updating = false,
     }, World)
 end
 
@@ -100,7 +105,7 @@ end
     Newly created entities do not contain any components.
     Components can be assigned using 'World:Set()'.
 
-    Throws an error if the entitiy limit has been reached
+    Throws an error if the entity limit has been reached
     and no reusable entity slots are available.
 
     ```lua
@@ -130,7 +135,7 @@ function World.IsAlive(self: World, entity: number): boolean
 end
 
 --[=[
-    Assigned the specified component value to an entity.
+    Assigns the specified component value to an entity.
 
     If the entity does not already contain the component,
     it is added. Otherwise, its existing value is replaced.
@@ -227,7 +232,7 @@ end
     The entity itself remains alive, and all other
     components are unaffected.
 
-    Does nothing if the entity is not alive or does no
+    Does nothing if the entity is not alive or does not
     contain the specified component.
 
     Returns the World for chaining methods.
@@ -272,6 +277,12 @@ end
     Iteration order is not guaranteed. Entities must not be
     destroyed, and components must not be added or removed
     during iteration. Existing component values may be updated.
+
+    Use DeferSet, DeferRemove, and DeferDestroy to safely
+    queue structural changes during iteration.
+
+    Deferred operations must not be flushed until
+    iteration has finished.
 
     ```lua
     for entity, position, velocity in world:Query(Position, Velocity) do
@@ -460,20 +471,51 @@ end
     Systems are executed in ascending priority order, with systems
     of equal priority executed in registration order.
 
-    Update callbacks must not yield. If a callback throws an error
-    or yields, the update is terminated and the error is propagated.
+    Deferred operations are flushed after each successfully
+    executed system, making structural changes visible to
+    subsequent systems within the same update.
+
+    Any remaining deferred operations are flushed at the end
+    of the update, even if no systems are executed.
+
+    Update callbacks must not yield.
+
+    If a system or deferred operation fails, the update is
+    terminated, pending deferred operations are discarded,
+    and the error is propagated.
+
     Changes made before the error are not reverted.
 
     The world cannot be updated recursively.
 
-    Returns the world for method chaining.
+    Returns the World for chaining methods.
 
     ```lua
     world:Update(deltaTime)
     ```
 ]=]
 function World.Update(self: World, deltaTime: number): World
-    self._scheduler:Update(self, deltaTime)
+    if self._updating then
+        error("[World]: World must not be updating", 2)
+    end
+
+    self._updating = true
+
+    const success, result = pcall(function()
+        self._scheduler:Update(self, deltaTime, function()
+            self:Flush()
+        end)
+
+        self:Flush()
+    end)
+
+    self._updating = false
+
+    if not success then
+        self:ClearDeferred()
+        error(result, 0)
+    end
+
     return self
 end
 
@@ -545,6 +587,199 @@ end
 ]=]
 function World.IsRunning(self: World): boolean
     return self._connection ~= nil
+end
+
+--[=[
+    Queues a component assignment for the specified entity.
+
+    If the entity does not contain the component when the
+    command is executed, it is added. Otherwise, its existing
+    value is replaced.
+
+    The value must match the component's data type and
+    must not be 'nil'.
+
+    Throws an error if the entity is not alive when called.
+    If the entity is destroyed before execution, the command
+    is skipped.
+
+    The assignment is not applied until the command buffer
+    is flushed.
+
+    Table values are queued by reference, not copied.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    world:DeferSet(entity, Health, 100)
+    world:Flush()
+    ```
+]=]
+function World.DeferSet<T>(self: World, entity: number, component: Component.Component<T>, value: T): World
+    if not self:IsAlive(entity) then
+        error(`[World]: Cannot defer setting component '{component.Name}' on entity {entity} (entity is not alive)`, 2)
+    end
+
+    if value == nil then
+        error("[World]: Invalid argument #3 for 'DeferSet' (value must not be nil)", 2)
+    end
+
+    self._commandBuffer:Push({
+        Kind = "Set",
+        Entity = entity,
+        Component = component,
+        Value = value
+    })
+
+    return self
+end
+
+--[=[
+    Queues the removal of the specified component and its
+    associated value from an entity.
+
+    The entity itself remains alive, and all other
+    components are unaffected.
+
+    Does nothing if the entity is not alive.
+    If the entity is destroyed before execution or does not
+    contain the component at execution time, the command
+    has no effect.
+
+    The removal is not applied until the command buffer
+    is flushed.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    for entity, health in world:Query(Health) do
+        if health <= 0 then
+            world:DeferRemove(entity, Health)
+        end
+    end
+
+    world:Flush()
+    ```
+]=]
+function World.DeferRemove<T>(self: World, entity: number, component: Component.Component<T>): World
+    if not self:IsAlive(entity) then
+        return self
+    end
+
+    self._commandBuffer:Push({
+        Kind = "Remove",
+        Entity = entity,
+        Component = component,
+    })
+
+    return self
+end
+
+--[=[
+    Queues the destruction of the specified entity and
+    the removal of all its associated components.
+
+    Does nothing if the entity is not alive.
+
+    If the entity is destroyed before the command is
+    executed, the command is skipped.
+
+    The entity remains alive until the destruction
+    command is executed.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    for entity, health in world:Query(Health) do
+        if health <= 0 then
+            world:DeferDestroy(entity)
+        end
+    end
+
+    world:Flush()
+    ```
+]=]
+function World.DeferDestroy(self: World, entity: number): World
+    if not self:IsAlive(entity) then
+        return self
+    end
+
+    self._commandBuffer:Push({
+        Kind = "Destroy",
+        Entity = entity,
+    })
+
+    return self
+end
+
+--[=[
+    Executes all queued deferred operations in
+    submission order.
+
+    Commands targeting entities that are no longer
+    alive are skipped.
+
+    Deferred operations are automatically flushed after
+    each enabled system executes successfully and at
+    the end of each successful world update.
+
+    If a command fails to execute, all remaining commands
+    are discarded and the error is propagated.
+
+    Previously executed commands are not rolled back.
+
+    This method must not be called during query iteration
+    or recursively while the command buffer is flushing.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    world:DeferSet(entity, Health, 50)
+    world:Flush()
+
+    print(world:Get(entity, Health)) -- 50
+    ```
+]=]
+function World.Flush(self: World): World
+    self._commandBuffer:Flush(function(command)
+        if not self:IsAlive(command.Entity) then
+            return
+        end
+
+        if command.Kind == "Set" then
+            self:Set(command.Entity, command.Component, command.Value)
+        elseif command.Kind == "Remove" then
+            self:Remove(command.Entity, command.Component)
+        elseif command.Kind == "Destroy" then
+            self:DestroyEntity(command.Entity)
+        end
+    end)
+
+    return self
+end
+
+--[=[
+    Discards all queued deferred operations without
+    executing them.
+
+    Existing entities and their component values
+    are unaffected.
+
+    Deferred operations cannot be cleared while the
+    command buffer is flushing.
+
+    Returns the World for chaining methods.
+
+    ```lua
+    world:DeferDestroy(entity)
+    world:ClearDeferred()
+
+    print(world:IsAlive(entity)) -- true
+    ```
+]=]
+function World.ClearDeferred(self: World): World
+    self._commandBuffer:Clear()
+    return self
 end
 
 return World

@@ -167,25 +167,37 @@ function SystemScheduler.Size<W>(self: SystemScheduler<W>): number
 end
 
 --[=[
-    Executes all enabled systems using the specified world and delta time.
+    Executes all enabled systems using the specified
+    world and delta time.
 
     Systems are executed in ascending priority order, with systems
     of equal priority executed in registration order.
 
-    Update callbacks must not yield. If a callback throws an error
-    or yields, the update is terminated and the error is propagated.
-    Changed made before the error are not reverted.
+    If an afterSystem callback is provided, it is executed
+    immediately after each successful system update.
 
-    Systems cannot be registered or unregistered, and the scheduler
-    cannot be cleared or updated recursively during an update.
+    The afterSystem callback is not executed for disabled
+    systems or systems that fail to update.
 
-    Returns the scheduler for method chaining.
+    System update callbacks and the afterSystem callback
+    must not yield.
+
+    If a system or the afterSystem callback fails, execution
+    stops immediately and the error is propagated.
+
+    The scheduler cannot be updated recursively, and systems
+    cannot be registered, unregistered, or cleared during
+    an update.
+
+    Returns the SystemScheduler for chaining methods.
 
     ```lua
-    scheduler:Update(world, deltaTime)
+    scheduler:Update(world, deltaTime, function()
+        world:Flush()
+    end)
     ```
 ]=]
-function SystemScheduler.Update<W>(self: SystemScheduler<W>, world: W, deltaTime: number): SystemScheduler<W>
+function SystemScheduler.Update<W>(self: SystemScheduler<W>, world: W, deltaTime: number, afterSystem: (() -> ())?): SystemScheduler<W>
     if self._updating == true then
         error("[SystemScheduler]: SystemScheduler must not be updating", 2)
     end
@@ -198,7 +210,14 @@ function SystemScheduler.Update<W>(self: SystemScheduler<W>, world: W, deltaTime
             continue
         end
 
-        const success, result = pcall(entry.System.Update, entry.System, world, deltaTime)
+        const success, result = pcall(function()
+            entry.System:Update(world, deltaTime)
+
+            if afterSystem then
+                afterSystem()
+            end
+        end)
+
         if not success then
             self._updating = false
             error(result, 0)
